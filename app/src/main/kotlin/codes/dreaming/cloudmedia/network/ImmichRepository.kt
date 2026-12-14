@@ -180,6 +180,8 @@ object ImmichRepository {
   private fun detectTimelineChange(): Boolean {
     val url = ApiClient.buildUrl("/timeline/buckets")?.newBuilder()
       ?.addQueryParameter("visibility", "timeline")
+      // Partner assets are part of the picker's library, so their changes must alter the fingerprint too.
+      ?.addQueryParameter("withPartners", "true")
       ?.build() ?: return false
     val response = ApiClient.getClient().newCall(Request.Builder().url(url).get().build()).execute()
     val body = response.use {
@@ -273,7 +275,8 @@ object ImmichRepository {
     val deletedIds: List<String>,
     val ackIds: List<String>,
     val mutationCount: Int,
-    val reset: Boolean = false
+    val reset: Boolean = false,
+    val partnersChanged: Boolean = false
   )
 
   private class SyncStreamException(val code: Int) : Exception("Sync stream HTTP $code")
@@ -281,20 +284,29 @@ object ImmichRepository {
   @Volatile
   private var assetSyncType = "AssetsV2"
 
+  // The picker lists partner assets too (/search/metadata includes partners shown in the timeline),
+  // so their changes must trigger a sync as well. Partner asset types follow the own asset type's version.
+  private fun assetSyncTypes(): List<String> {
+    val partnerAssets = if (assetSyncType == "AssetsV2") "PartnerAssetsV2" else "PartnerAssetsV1"
+    return listOf(assetSyncType, partnerAssets, "PartnersV1")
+  }
+
   // Immich v3 rejects AssetsV1 with HTTP 400 and Immich v2 does not know AssetsV2.
   private fun consumeAssetSyncStream(): SyncStreamResult {
     val result = try {
-      consumeSyncStream(listOf(assetSyncType))
+      consumeSyncStream(assetSyncTypes())
     } catch (e: SyncStreamException) {
       if (e.code != 400) throw e
       assetSyncType = if (assetSyncType == "AssetsV2") "AssetsV1" else "AssetsV2"
-      consumeSyncStream(listOf(assetSyncType))
+      consumeSyncStream(assetSyncTypes())
     }
-    if (!result.reset) return result
-    // The server dropped this session's checkpoints, so deletions since then are lost; rebuild the picker's copy.
+    if (!result.reset && !result.partnersChanged) return result
+    // Reset: the server dropped this session's checkpoints, so deletions since then are lost.
+    // Partner added, removed or shown/hidden in the timeline: a whole library appears or disappears.
+    // Either way, rebuild the picker's copy.
     ackSyncEvents(result.ackIds)
     updateMediaCollectionId("$CURRENT_COLLECTION_VERSION#${System.currentTimeMillis()}")
-    return result.copy(ackIds = emptyList())
+    return result.copy(ackIds = emptyList(), reset = true)
   }
 
   private fun consumeSyncStream(types: List<String>, reset: Boolean = false): SyncStreamResult {
@@ -331,8 +343,9 @@ object ImmichRepository {
     }
     val ackIds = lastAckByType.values.toList()
     val reset = "SyncResetV1" in lastAckByType
-    Log.d(TAG, "consumeSyncStream: ${deletedIds.size} deletes, ${ackIds.size} acks, $mutationCount mutations, reset=$reset")
-    return SyncStreamResult(deletedIds, ackIds, mutationCount, reset)
+    val partnersChanged = "PartnerV1" in lastAckByType || "PartnerDeleteV1" in lastAckByType
+    Log.d(TAG, "consumeSyncStream: ${deletedIds.size} deletes, ${ackIds.size} acks, $mutationCount mutations, reset=$reset, partnersChanged=$partnersChanged")
+    return SyncStreamResult(deletedIds, ackIds, mutationCount, reset, partnersChanged)
   }
 
   private fun parseSyncEvent(
