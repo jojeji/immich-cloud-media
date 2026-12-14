@@ -702,6 +702,87 @@ object ImmichRepository {
     }
   }
 
+  // Months ("yyyy-MM") that hold timeline assets, partners' included, newest first.
+  fun queryTimelineMonths(): List<String> {
+    return try {
+      val url = ApiClient.buildUrl("/timeline/buckets")?.newBuilder()
+        ?.addQueryParameter("visibility", "timeline")
+        ?.addQueryParameter("withPartners", "true")
+        ?.build() ?: return emptyList()
+      val body = ApiClient.getClient().newCall(Request.Builder().url(url).get().build()).execute().use {
+        if (!it.isSuccessful) throw Exception("timeline/buckets HTTP ${it.code}")
+        it.body?.string().orEmpty()
+      }
+      val buckets = JSONArray(body)
+      (0 until buckets.length())
+        .mapNotNull { buckets.getJSONObject(it).optString("timeBucket").takeIf { tb -> tb.length >= 7 }?.substring(0, 7) }
+        .distinct()
+        .sortedDescending()
+    } catch (e: Exception) {
+      Log.e(TAG, "queryTimelineMonths error", e)
+      emptyList()
+    }
+  }
+
+  // All timeline assets (partners' included) taken in the given month ("yyyy-MM", device time zone), newest first.
+  fun queryMonthAssets(month: String): List<ImmichAsset> {
+    val year = month.substring(0, 4).toInt()
+    val monthIndex = month.substring(5, 7).toInt() - 1
+    val calendar = java.util.Calendar.getInstance().apply {
+      clear()
+      set(year, monthIndex, 1)
+    }
+    val iso = java.text.SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss.SSSXXX", java.util.Locale.US)
+    val after = iso.format(calendar.time)
+    calendar.add(java.util.Calendar.MONTH, 1)
+    val before = iso.format(calendar.time)
+
+    val assets = mutableListOf<ImmichAsset>()
+    var page = 1
+    while (true) {
+      val result = retrying("month $month page $page") {
+        val url = ApiClient.buildUrl("/search/metadata") ?: throw Exception("Invalid server URL")
+        val body = JSONObject().apply {
+          put("takenAfter", after)
+          put("takenBefore", before)
+          put("page", page)
+          put("size", MAX_SEARCH_PAGE_SIZE)
+          put("order", "desc")
+          put("withExif", true)
+          put("visibility", "timeline")
+        }
+        val request = Request.Builder()
+          .url(url)
+          .post(body.toString().toRequestBody("application/json".toMediaType()))
+          .build()
+        val json = ApiClient.getClient().newCall(request).execute().use {
+          if (!it.isSuccessful) throw Exception("search/metadata HTTP ${it.code}")
+          JSONObject(it.body?.string() ?: "{}")
+        }
+        val assetsObj = json.getJSONObject("assets")
+        val items = assetsObj.getJSONArray("items")
+        val pageAssets = (0 until items.length()).mapNotNull { assetFromApiJson(items.getJSONObject(it)) }
+        QueryResult(pageAssets, if (assetsObj.isNull("nextPage")) null else (page + 1).toString())
+      } ?: break
+      assets.addAll(result.assets)
+      page = result.nextPageToken?.toIntOrNull() ?: break
+    }
+    return assets
+  }
+
+  fun queryAsset(assetId: String): ImmichAsset? {
+    return try {
+      val url = ApiClient.buildUrl("/assets/$assetId") ?: return null
+      ApiClient.getClient().newCall(Request.Builder().url(url).get().build()).execute().use {
+        if (!it.isSuccessful) return null
+        assetFromApiJson(JSONObject(it.body?.string() ?: "{}"))
+      }
+    } catch (e: Exception) {
+      Log.e(TAG, "queryAsset error", e)
+      null
+    }
+  }
+
   fun openMedia(assetId: String): ParcelFileDescriptor? {
     if (assetId.startsWith("person:")) {
       val personId = assetId.removePrefix("person:")

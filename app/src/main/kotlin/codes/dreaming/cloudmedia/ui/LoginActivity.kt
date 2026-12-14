@@ -20,6 +20,7 @@ import androidx.lifecycle.lifecycleScope
 import codes.dreaming.cloudmedia.R
 import codes.dreaming.cloudmedia.databinding.ActivityLoginBinding
 import codes.dreaming.cloudmedia.network.ApiClient
+import codes.dreaming.cloudmedia.provider.ImmichDocumentsProvider
 import codes.dreaming.cloudmedia.util.CloudProviderCommand
 import codes.dreaming.cloudmedia.util.ShizukuHelper
 import kotlinx.coroutines.Dispatchers
@@ -235,6 +236,8 @@ class LoginActivity : AppCompatActivity() {
         }
         updateCertificateButton(ApiClient.certificateAlias)
         binding.errorText.visibility = View.GONE
+        // Login and logout add or remove Immich in the file picker's "Open from" list.
+        ImmichDocumentsProvider.notifyRootsChanged(this)
     }
 
     private fun updateCertificateButton(alias: String?) {
