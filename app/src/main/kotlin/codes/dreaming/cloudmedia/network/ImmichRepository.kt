@@ -329,7 +329,12 @@ object ImmichRepository {
       .post(bodyJson.toString().toRequestBody("application/json".toMediaType()))
       .build()
 
-    val response = ApiClient.getClient().newCall(request).execute()
+    // A proxy in front of Immich (immich-upload-optimizer) buffers the whole stream before
+    // answering; the first stream of a session can hold 100k+ events, so wait longer than usual.
+    val response = ApiClient.getClient().newBuilder()
+      .readTimeout(10, java.util.concurrent.TimeUnit.MINUTES)
+      .build()
+      .newCall(request).execute()
     if (!response.isSuccessful) {
       val code = response.code
       val errorBody = try { response.body?.string()?.take(500) } catch (_: Exception) { null }
