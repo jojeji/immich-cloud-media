@@ -85,7 +85,8 @@ object ImmichRepository {
   private var localMediaLookupTime: Long = 0
   private const val LOCAL_MEDIA_CACHE_TTL_MS = 2 * 60 * 1000L
 
-  private const val CURRENT_COLLECTION_VERSION = "immich-cloud-v10"
+  // v11: AVIF assets are listed as JPEG with precomputed sizes (JpegSizes), so the picker must resync.
+  private const val CURRENT_COLLECTION_VERSION = "immich-cloud-v11"
 
   private const val MAX_SEARCH_PAGE_SIZE = 1000
 
@@ -103,6 +104,7 @@ object ImmichRepository {
     }
 
     ApiClient.initialize(appContext)
+    JpegSizes.initialize(appContext)
   }
 
   val isConfigured: Boolean get() = ApiClient.isLoggedIn
@@ -146,7 +148,14 @@ object ImmichRepository {
 
   private fun detectAndApplyChanges(): Boolean {
     return try {
-      if (usesSyncStream) detectSyncStreamChange() else detectTimelineChange()
+      val changed = if (usesSyncStream) detectSyncStreamChange() else detectTimelineChange()
+      // AVIF photos held back until their JPEG size was computed on the server.
+      if (!changed && JpegSizes.resolvePending()) {
+        incrementSyncGeneration()
+        true
+      } else {
+        changed
+      }
     } catch (e: Exception) {
       Log.e(TAG, "detectAndApplyChanges error", e)
       false
@@ -466,7 +475,7 @@ object ImmichRepository {
       }
 
       Log.d(TAG, "queryAllAssets: returning ${assets.size} assets, nextToken=$nextToken")
-      QueryResult(assets, nextToken)
+      QueryResult(JpegSizes.apply(assets, dropUnknown = true), nextToken)
     } catch (e: Exception) {
       Log.e(TAG, "queryAllAssets error", e)
       QueryResult(emptyList(), null)
@@ -525,7 +534,7 @@ object ImmichRepository {
       "fetchAlbumAssetsPage: album=$albumId page=$page -> ${items.length()} items, " +
         "total=${assetsObj.opt("total")}, nextPage=${assetsObj.opt("nextPage")}"
     )
-    return QueryResult(assets, nextToken)
+    return QueryResult(JpegSizes.apply(assets, dropUnknown = true), nextToken)
   }
 
   // The picker caches an empty result for a long time, so one transient failure would stick.
@@ -655,7 +664,7 @@ object ImmichRepository {
         assetFromApiJson(items.getJSONObject(i))?.let { assets.add(it) }
       }
       val nextToken = if (!assetsObj.isNull("nextPage")) (page + 1).toString() else null
-      QueryResult(assets, nextToken)
+      QueryResult(JpegSizes.apply(assets, dropUnknown = true), nextToken)
     } catch (e: Exception) {
       Log.e(TAG, "queryPersonAssets error", e)
       QueryResult(emptyList(), null)
@@ -695,7 +704,7 @@ object ImmichRepository {
         assetFromApiJson(items.getJSONObject(i))?.let { assets.add(it) }
       }
       val nextToken = if (!assetsObj.isNull("nextPage")) (page + 1).toString() else null
-      QueryResult(assets, nextToken)
+      QueryResult(JpegSizes.apply(assets, dropUnknown = true), nextToken)
     } catch (e: Exception) {
       Log.e(TAG, "searchAssets error", e)
       QueryResult(emptyList(), null)
@@ -762,7 +771,7 @@ object ImmichRepository {
         val assetsObj = json.getJSONObject("assets")
         val items = assetsObj.getJSONArray("items")
         val pageAssets = (0 until items.length()).mapNotNull { assetFromApiJson(items.getJSONObject(it)) }
-        QueryResult(pageAssets, if (assetsObj.isNull("nextPage")) null else (page + 1).toString())
+        QueryResult(JpegSizes.apply(pageAssets, dropUnknown = false), if (assetsObj.isNull("nextPage")) null else (page + 1).toString())
       } ?: break
       assets.addAll(result.assets)
       page = result.nextPageToken?.toIntOrNull() ?: break
@@ -775,7 +784,8 @@ object ImmichRepository {
       val url = ApiClient.buildUrl("/assets/$assetId") ?: return null
       ApiClient.getClient().newCall(Request.Builder().url(url).get().build()).execute().use {
         if (!it.isSuccessful) return null
-        assetFromApiJson(JSONObject(it.body?.string() ?: "{}"))
+        val asset = assetFromApiJson(JSONObject(it.body?.string() ?: "{}")) ?: return null
+        JpegSizes.apply(listOf(asset), dropUnknown = false).firstOrNull()
       }
     } catch (e: Exception) {
       Log.e(TAG, "queryAsset error", e)

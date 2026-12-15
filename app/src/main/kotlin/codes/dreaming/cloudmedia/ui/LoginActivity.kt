@@ -20,6 +20,7 @@ import androidx.lifecycle.lifecycleScope
 import codes.dreaming.cloudmedia.R
 import codes.dreaming.cloudmedia.databinding.ActivityLoginBinding
 import codes.dreaming.cloudmedia.network.ApiClient
+import codes.dreaming.cloudmedia.network.JpegSizes
 import codes.dreaming.cloudmedia.provider.ImmichDocumentsProvider
 import codes.dreaming.cloudmedia.util.CloudProviderCommand
 import codes.dreaming.cloudmedia.util.ShizukuHelper
@@ -303,6 +304,7 @@ class LoginActivity : AppCompatActivity() {
 
     private fun performLogout() {
         ApiClient.logout()
+        JpegSizes.clear()
         updateUiState()
     }
 

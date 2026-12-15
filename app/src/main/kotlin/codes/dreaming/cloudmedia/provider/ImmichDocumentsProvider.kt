@@ -239,7 +239,8 @@ class ImmichDocumentsProvider : DocumentsProvider() {
       add(Document.COLUMN_MIME_TYPE, asset.mimeType)
       add(Document.COLUMN_DISPLAY_NAME, asset.originalFileName ?: "${asset.id}.$extension")
       add(Document.COLUMN_LAST_MODIFIED, asset.dateTakenMillis)
-      add(Document.COLUMN_SIZE, asset.sizeBytes)
+      // -1: JPEG size not computed yet; the file picker allows an unknown size.
+      add(Document.COLUMN_SIZE, asset.sizeBytes.takeIf { it > 0 })
       add(Document.COLUMN_FLAGS, Document.FLAG_SUPPORTS_THUMBNAIL)
     }
   }
